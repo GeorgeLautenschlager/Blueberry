@@ -32,8 +32,10 @@ export default function (pi: ExtensionAPI) {
       try {
         onUpdate?.({ content: [{ type: "text", text: `Fetching issue ${issueId}...` }] });
         
-        // 1. Fetch issue details
-        const issueDetails = run(`gh issue view ${issueId} --repo ${repo}`, ctx.cwd);
+        // 1. Fetch issue details (use JSON to avoid deprecated project cards GraphQL query)
+        const issueJson = run(`gh issue view ${issueId} --repo ${repo} --json title,body,assignees,labels,state`, ctx.cwd);
+        const parsedIssue = JSON.parse(issueJson);
+        const issueDetails = `Title: ${parsedIssue.title}\nState: ${parsedIssue.state}\n${parsedIssue.body || '(no body)'}`;
 
         // 2. Create branch and worktree
         onUpdate?.({ content: [{ type: "text", text: `Creating branch ${branchName} and worktree at ${worktreePath}...` }] });
@@ -46,7 +48,15 @@ export default function (pi: ExtensionAPI) {
         // We need to be in the repo root for git commands
         // Assuming ctx.cwd is the repo root
         run(`git fetch origin`, ctx.cwd);
-        run(`git checkout -b ${branchName}`, ctx.cwd);
+        
+        // Check if branch already exists locally and remove it
+        try {
+          run(`git branch -D ${branchName}`, ctx.cwd);
+        } catch (_e) {
+          // Branch doesn't exist yet, that's fine
+        }
+        
+        run(`git checkout -b ${branchName} origin/main`, ctx.cwd);
         run(`git worktree add ${worktreePath} ${branchName}`, ctx.cwd);
 
         return {
@@ -56,7 +66,7 @@ export default function (pi: ExtensionAPI) {
             { type: "text", text: `\nYour isolated workspace is at: \`${worktreePath}\`` },
             { type: "text", text: `Please navigate to that directory and begin implementation.` }
           ],
-          details: { worktreePath, branchName },
+          details: { worktreePath, branchName, issueTitle: parsedIssue.title },
         };
       } catch (error: any) {
         return {
@@ -89,17 +99,24 @@ export default function (pi: ExtensionAPI) {
         // Check if there are changes to commit
         const status = run(`git status --porcelain`, worktreePath);
         if (status) {
+          onUpdate?.({ content: [{ type: "text", text: `Committing changes...` }] });
           run(`git commit -m "fix: implement issue #${issueId}"`, worktreePath);
           run(`git push origin HEAD`, worktreePath);
+        } else {
+          onUpdate?.({ content: [{ type: "text", text: `No changes to commit.` }] });
         }
 
         // 2. Create PR
         onUpdate?.({ content: [{ type: "text", text: `Creating Pull Request...` }] });
         const prUrl = run(`gh pr create --repo ${repo} --title "${prTitle}" --body "${prBody}"`, ctx.cwd);
 
-        // 3. Cleanup worktree
+        // 3. Cleanup worktree (ignore errors if already removed)
         onUpdate?.({ content: [{ type: "text", text: `Cleaning up worktree...` }] });
-        run(`git worktree remove ${worktreePath}`, ctx.cwd);
+        try {
+          run(`git worktree remove ${worktreePath}`, ctx.cwd);
+        } catch (_e) {
+          // Worktree may have been removed already
+        }
 
         return {
           content: [
